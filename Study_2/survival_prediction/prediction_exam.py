@@ -181,14 +181,13 @@ def build_summary_display(summary_df):
     )
 
 
-def main():
-    with contextlib.redirect_stdout(io.StringIO()):
-        feature_data = build_study_2b_retention_features()
-
+def run_repeated_model_comparison(feature_data, cohort_label=None):
     modeling_df = feature_data["modeling_df"].copy()
     feature_cols = feature_data["feature_cols"]
     source_target_col = feature_data["target_col"]
     target_col = "noncompletion_yn"
+    if cohort_label is None:
+        cohort_label = feature_data.get("cohort_label", "Analysis cohort")
 
     modeling_df[source_target_col] = pd.to_numeric(
         modeling_df[source_target_col],
@@ -211,7 +210,8 @@ def main():
     print("=" * 80)
     print("Target: noncompletion_yn = 1 - survive_yn")
     print("Positive class: fourth-purchase non-completion = 1")
-    print("HVLE sample size:", len(modeling_df))
+    print("Cohort:", cohort_label)
+    print("Sample size:", len(modeling_df))
     print("Baseline non-completion rate:", f"{y.mean() * 100:.2f}%")
     print("Models:", ", ".join(models.keys()))
     print("Design:", f"{N_REPEATS} repeats x {N_SPLITS} folds")
@@ -234,6 +234,23 @@ def main():
 
     print("\nRepeated-CV stability summary")
     print(build_summary_display(summary_df).to_string(index=False))
+
+    return {
+        "cohort_label": cohort_label,
+        "modeling_df": modeling_df,
+        "feature_cols": feature_cols,
+        "numeric_features": numeric_features,
+        "categorical_features": categorical_features,
+        "repeat_metrics": repeated_cv_df,
+        "summary": summary_df,
+    }
+
+
+def main():
+    with contextlib.redirect_stdout(io.StringIO()):
+        feature_data = build_study_2b_retention_features()
+
+    run_repeated_model_comparison(feature_data, cohort_label="HVLE")
 
 
 if __name__ == "__main__":

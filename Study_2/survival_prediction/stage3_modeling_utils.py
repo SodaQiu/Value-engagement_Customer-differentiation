@@ -9,8 +9,6 @@ from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import brier_score_loss, f1_score, make_scorer, recall_score
-from sklearn.model_selection import StratifiedKFold, cross_val_predict, cross_validate
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
@@ -34,9 +32,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 RANDOM_STATE = 42
-N_SPLITS = 5
 TOP_RATE = 0.20
-METRIC_COLS = ["recall", "f1", "auc"]
 
 TEXT_COLS = {
     "first_order_coupon_name",
@@ -129,17 +125,29 @@ def format_mean_sd(mean_value, sd_value):
     return f"{mean_value:.4f} ± {sd_value:.4f}"
 
 
-def build_study_2b_retention_features(file_path=None):
+def _build_retention_features(file_path=None, cohort="hvle"):
     if file_path is None:
         file_path = Path(__file__).resolve().parents[2] / "output" / "pet_data_clean_all_variables.csv"
     file_path = Path(file_path)
 
     loaded = load_hvle_data(file_path)
-    hvle_index = loaded["hv_df"].index[loaded["hv_df"]["HVLE_yn"] == 1]
+    if cohort == "hvle":
+        cohort_index = loaded["hv_df"].index[loaded["hv_df"]["HVLE_yn"] == 1]
+        cohort_label = "HVLE"
+    elif cohort == "full":
+        # Use the same Stage 1 eligibility cohort: customers with three valid
+        # completed purchases and the variables required to construct the
+        # value/signal groups. No group label or grouping variable is used as
+        # a predictor in this baseline.
+        cohort_index = loaded["analysis_df"].index
+        cohort_label = "Full eligible cohort"
+    else:
+        raise ValueError("cohort must be either 'hvle' or 'full'.")
+
     source = pd.read_csv(file_path, low_memory=False)
     require_columns(source, SOURCE_COLS, "Study 2B source data")
 
-    df = source.loc[hvle_index, SOURCE_COLS].copy()
+    df = source.loc[cohort_index, SOURCE_COLS].copy()
     for col in [col for col in df.columns if col not in TEXT_COLS]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
@@ -158,11 +166,11 @@ def build_study_2b_retention_features(file_path=None):
     modeling_df = df[feature_cols + ["survive_yn"]].copy()
 
     print("=" * 70)
-    print("=== Study 2B Leakage-Aware HVLE Retention Feature Dataset ===")
+    print(f"=== Leakage-Aware {cohort_label} Retention Feature Dataset ===")
     print("=" * 70)
     print("Data file:", file_path)
-    print("HVLE sample size:", len(modeling_df))
-    print("HVLE survival rate:", round(modeling_df["survive_yn"].mean() * 100, 2), "%")
+    print(f"{cohort_label} sample size:", len(modeling_df))
+    print(f"{cohort_label} survival rate:", round(modeling_df["survive_yn"].mean() * 100, 2), "%")
     print("Candidate feature count:", len(feature_cols))
 
     return {
@@ -171,7 +179,20 @@ def build_study_2b_retention_features(file_path=None):
         "feature_cols": feature_cols,
         "target_col": "survive_yn",
         "value_threshold": loaded["value_threshold"],
+        "source_file": file_path,
+        "cohort": cohort,
+        "cohort_label": cohort_label,
     }
+
+
+def build_study_2b_retention_features(file_path=None):
+    """Build the original Stage 3 feature dataset for HVLE customers."""
+    return _build_retention_features(file_path=file_path, cohort="hvle")
+
+
+def build_full_cohort_retention_features(file_path=None):
+    """Build the unsegmented Stage 1-cohort baseline with Stage 3 features."""
+    return _build_retention_features(file_path=file_path, cohort="full")
 
 
 def add_timing_features(df):
@@ -318,246 +339,3 @@ def build_models():
     return models
 
 
-def retention_potential_ranking_metrics(y_true, survival_score):
-    ranking = pd.DataFrame({
-        "survive_yn": np.asarray(y_true).astype(int),
-        "predicted_survival_probability": np.asarray(survival_score),
-    })
-    ranking = ranking.sort_values("predicted_survival_probability", ascending=False)
-
-    top_n = max(1, int(np.ceil(len(ranking) * TOP_RATE)))
-    top_group = ranking.head(top_n)
-    baseline = ranking["survive_yn"].mean()
-    precision_at_20 = top_group["survive_yn"].mean()
-    return {
-        "evaluated_n": len(ranking),
-        "top_n": top_n,
-        "baseline_retention_rate": baseline,
-        "precision_at_20pct": precision_at_20,
-        "actual_retained_n_in_top_20pct": int(top_group["survive_yn"].sum()),
-    }
-
-
-def validation_fold_oof_metrics(X, y, survival_score, cv):
-    y_array = np.asarray(y).astype(int)
-    score_array = np.asarray(survival_score)
-    fold_rows = []
-
-    for fold_idx, (_, valid_idx) in enumerate(cv.split(X, y), start=1):
-        y_valid = y_array[valid_idx]
-        score_valid = score_array[valid_idx]
-        ranking = retention_potential_ranking_metrics(y_valid, score_valid)
-        fold_rows.append({
-            "fold": fold_idx,
-            "brier_score": brier_score_loss(y_valid, score_valid),
-            **ranking,
-        })
-
-    return pd.DataFrame(fold_rows)
-
-
-def evaluate_model(model_name, classifier, preprocessor, X, y, cv, scoring):
-    pipeline = Pipeline([("preprocessor", preprocessor), ("model", classifier)])
-    cv_result = cross_validate(pipeline, X, y, cv=cv, scoring=scoring, n_jobs=1)
-    oof_survival_score = cross_val_predict(pipeline, X, y, cv=cv, method="predict_proba", n_jobs=1)[:, 1]
-    oof_fold_metrics = validation_fold_oof_metrics(X, y, oof_survival_score, cv)
-
-    result = {"model": model_name}
-    for metric in METRIC_COLS:
-        values = cv_result[f"test_{metric}"]
-        result[f"{metric}_mean"] = values.mean()
-        result[f"{metric}_sd"] = values.std(ddof=1)
-    for metric in ["brier_score", "precision_at_20pct"]:
-        values = oof_fold_metrics[metric]
-        result[f"{metric}_mean"] = values.mean()
-        result[f"{metric}_sd"] = values.std(ddof=1)
-
-    ranking = {
-        "model": model_name,
-        "top_n_mean": oof_fold_metrics["top_n"].mean(),
-        "top_n_sd": oof_fold_metrics["top_n"].std(ddof=1),
-        "baseline_retention_rate_mean": oof_fold_metrics["baseline_retention_rate"].mean(),
-        "baseline_retention_rate_sd": oof_fold_metrics["baseline_retention_rate"].std(ddof=1),
-        "precision_at_20pct_mean": result["precision_at_20pct_mean"],
-        "precision_at_20pct_sd": result["precision_at_20pct_sd"],
-        "actual_retained_n_in_top_20pct_mean": oof_fold_metrics["actual_retained_n_in_top_20pct"].mean(),
-        "actual_retained_n_in_top_20pct_sd": oof_fold_metrics["actual_retained_n_in_top_20pct"].std(ddof=1),
-    }
-    folds = pd.DataFrame({
-        "model": model_name,
-        "fold": np.arange(1, N_SPLITS + 1),
-        "recall": cv_result["test_recall"],
-        "f1": cv_result["test_f1"],
-        "auc": cv_result["test_auc"],
-    })
-    folds = folds.merge(
-        oof_fold_metrics[
-            [
-                "fold",
-                "brier_score",
-                "precision_at_20pct",
-                "actual_retained_n_in_top_20pct",
-                "top_n",
-            ]
-        ],
-        on="fold",
-    )
-    return result, ranking, folds
-
-
-def select_overall_best_model(results_df, ranking_df):
-    selection = results_df.merge(
-        ranking_df[
-            [
-                "model",
-                "actual_retained_n_in_top_20pct_mean",
-                "actual_retained_n_in_top_20pct_sd",
-            ]
-        ],
-        on="model",
-    )
-    selection = selection.sort_values(
-        ["auc_mean", "precision_at_20pct_mean", "f1_mean", "recall_mean"],
-        ascending=[False, False, False, False],
-    ).reset_index(drop=True)
-    selection["overall_rank"] = np.arange(1, len(selection) + 1)
-    return selection
-
-
-def run_model_comparison(modeling_df, feature_cols, target_col):
-    model_df = modeling_df[feature_cols + [target_col]].dropna(subset=[target_col]).copy()
-    model_df[target_col] = pd.to_numeric(model_df[target_col], errors="coerce")
-    model_df = model_df.dropna(subset=[target_col]).copy()
-    model_df[target_col] = model_df[target_col].astype(int)
-    if model_df[target_col].nunique() != 2:
-        raise ValueError(f"{target_col} must contain both 0 and 1.")
-
-    numeric, categorical = split_feature_types(model_df, feature_cols)
-    X, y = model_df[feature_cols], model_df[target_col]
-    preprocessor = build_preprocessor(numeric, categorical)
-    cv = StratifiedKFold(n_splits=N_SPLITS, shuffle=True, random_state=RANDOM_STATE)
-    scoring = {
-        "recall": make_scorer(recall_score, zero_division=0),
-        "f1": make_scorer(f1_score, zero_division=0),
-        "auc": "roc_auc",
-    }
-
-    models = build_models()
-    outputs = [
-        evaluate_model(name, model, preprocessor, X, y, cv, scoring)
-        for name, model in models.items()
-    ]
-    results_df = pd.DataFrame([item[0] for item in outputs]).sort_values("auc_mean", ascending=False).reset_index(drop=True)
-    ranking_df = (
-        pd.DataFrame([item[1] for item in outputs])
-        .sort_values("precision_at_20pct_mean", ascending=False)
-        .reset_index(drop=True)
-    )
-    fold_results_df = pd.concat([item[2] for item in outputs], ignore_index=True)
-    selection_df = select_overall_best_model(results_df, ranking_df)
-    final_model = selection_df.iloc[0]["model"]
-
-    print_results(target_col, numeric, categorical, results_df, ranking_df, fold_results_df, selection_df)
-    return {
-        "model_df": model_df,
-        "numeric_features": numeric,
-        "categorical_features": categorical,
-        "results_df": results_df,
-        "fold_results_df": fold_results_df,
-        "ranking_results_df": ranking_df,
-        "overall_selection_df": selection_df,
-        "shap_model_name": final_model,
-        "final_model_name": final_model,
-        "best_top20_model": ranking_df.iloc[0]["model"],
-        "models": models,
-        "random_state": RANDOM_STATE,
-        "n_splits": N_SPLITS,
-    }
-
-
-def print_results(target_col, numeric, categorical, results_df, ranking_df, fold_df, selection_df):
-    print("\n" + "=" * 70)
-    print("=== HVLE Survival Model Comparison ===")
-    print("=" * 70)
-    print("Target:", target_col)
-    print("Positive class: survive_yn = 1")
-    print("Random state:", RANDOM_STATE)
-    print("CV folds:", N_SPLITS)
-    print("\nNumeric features:")
-    for col in numeric:
-        print("-", col)
-    print("\nCategorical features:")
-    for col in categorical:
-        print("-", col)
-
-    print("\nFold-level metrics:")
-    for fold_idx in range(1, N_SPLITS + 1):
-        current = fold_df.loc[
-            fold_df["fold"] == fold_idx,
-            [
-                "model",
-                "recall",
-                "f1",
-                "auc",
-                "brier_score",
-                "precision_at_20pct",
-            ],
-        ]
-        print("\n" + "-" * 70)
-        print(f"Fold {fold_idx}")
-        print("-" * 70)
-        print(current.round(4).to_string(index=False))
-
-    print("\n" + "=" * 70)
-    print("=== Model Performance Summary ===")
-    print("=" * 70)
-    summary = results_df.copy()
-    summary_display = pd.DataFrame({
-        "Model": summary["model"],
-        "Recall": [
-            format_mean_sd(mean, sd)
-            for mean, sd in zip(
-                summary["recall_mean"],
-                summary["recall_sd"],
-            )
-        ],
-        "F1-score": [
-            format_mean_sd(mean, sd)
-            for mean, sd in zip(
-                summary["f1_mean"],
-                summary["f1_sd"],
-            )
-        ],
-        "AUC": [
-            format_mean_sd(mean, sd)
-            for mean, sd in zip(
-                summary["auc_mean"],
-                summary["auc_sd"],
-            )
-        ],
-        "Brier score": [
-            format_mean_sd(mean, sd)
-            for mean, sd in zip(
-                summary["brier_score_mean"],
-                summary["brier_score_sd"],
-            )
-        ],
-        "Precision@20%": [
-            format_mean_sd(mean, sd)
-            for mean, sd in zip(
-                summary["precision_at_20pct_mean"],
-                summary["precision_at_20pct_sd"],
-            )
-        ],
-    })
-    print(summary_display.to_string(index=False))
-    print("Interpretation note: SHAP values are model-specific predictive explanations.")
-
-
-if __name__ == "__main__":
-    feature_data = build_study_2b_retention_features()
-    run_model_comparison(
-        modeling_df=feature_data["modeling_df"],
-        feature_cols=feature_data["feature_cols"],
-        target_col=feature_data["target_col"],
-    )
