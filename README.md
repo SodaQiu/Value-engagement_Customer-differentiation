@@ -12,125 +12,79 @@ The analysis follows a three-stage framework: transaction-value identification, 
 
 ## Research Framework
 
-Customers are classified according to early transaction value and recorded relationship signals:
+This study employs a three-stage customer differentiation framework based on early transaction value and observable relationship signals.
 
-```text
-HVLE = Higher-value customers with neither recorded signal
-HVHE = Higher-value customers with at least one recorded signal
-LVLE = Lower-value customers with neither recorded signal
-LVHE = Lower-value customers with at least one recorded signal
-```
+The analytical sample consists of 7,516 customers who completed their first three purchases.
 
-The analyses compare subsequent outcomes across recorded-signal configurations, examine behavioral characteristics associated with HVLE membership, and predict non-completion risk within the HVLE subgroup.
+| Early order value | Recorded signals | N |
+|---|---|---:|
+| Higher | At least one | 3,012 |
+| Higher | Neither | 746 |
+| Lower | At least one | 2,965 |
+| Lower | Neither | 793 |
 
 ## Core Variable Definitions
 
-The main analyses focus on customers who completed their first three purchases.
+### Observed Fourth-Purchase Outcome
 
-### Subsequent Retention Outcome
+- `survive_yn = 1`: fourth purchase observed.
+- `survive_yn = 0`: fourth purchase not observed.
+- `noncompletion_yn = 1 - survive_yn`.
 
-```text
-survive_yn = 1 -> fourth purchase observed
-survive_yn = 0 -> fourth purchase not observed
+The existing variable `churn_yn` also represents observed fourth-purchase non-completion.
 
-noncompletion_yn = 1 - survive_yn -> fourth purchase not observed
+### Observable Relationship Signals
 
-churn_yn = 1   -> fourth purchase not observed
-churn_yn = 0   -> fourth purchase observed
-```
+Two binary signals are derived from records associated with the first three purchases:
 
-### Observable Early Relationship Signals
+- `review_written_yn`: review writing.
+- `push_notification_consent_yn`: push notification consent.
 
-Two engagement-related signals are used:
+Four signal configurations are examined: neither signal, review only, push only, and both signals.
 
-```text
-review_written_yn
-push_notification_consent_yn
-```
+The signal count is calculated as:
 
-They are combined as:
+`engagement_count = review_written_yn + push_notification_consent_yn`
 
-```text
-engagement_count =
-review_written_yn + push_notification_consent_yn
-
-high_engagement = 1 if engagement_count >= 1
-high_engagement = 0 if engagement_count == 0
-```
+Customers are further distinguished according to whether they have at least one recorded signal or neither signal.
 
 ### Early Transaction Value
 
-Early transaction value is measured using:
+Early transaction value (`order_unit_price`) represents the average order amount across the first three purchases.
 
-```text
-order_unit_price
-```
-
-The median among customers who completed their first three purchases is used as the primary cutoff:
-
-```text
-high_value = 1 if order_unit_price >= median
-high_value = 0 otherwise
-```
-
-For regression models using transaction value as a continuous covariate, `order_unit_price` is log-transformed because of its strongly right-skewed distribution.
+The sample median (KRW 36,760.17) is used to distinguish higher- and lower-value customers. An ln(1 + x) transformation is applied when transaction value is used as a continuous regression covariate.
 
 ## Analysis Structure
 
-### Study 1: Engagement and Subsequent Churn
+### Stage 1: Value and Relationship Signal Differentiation
 
-Study 1 examines whether observable early engagement signals provide information about subsequent churn beyond early transaction value.
+- **RQ1:** Examine associations between relationship signal configurations and observed fourth-purchase non-completion.
+- **RQ2:** Compare fourth-purchase outcomes between higher-value customers with neither recorded signal and those with at least one recorded signal.
+- Assess the incremental predictive information provided by review writing and push notification consent beyond early transaction value and purchase intervals.
 
-#### H1
+### Stage 2: Purchasing Characteristics among Higher-Value Customers
 
-```text
-churn_yn ~ engagement_count
-churn_yn ~ engagement_count + log_order_unit_price
-```
+Examine behavioral characteristics associated with the absence of both recorded relationship signals among higher-value customers (N = 3,758).
 
-Supplementary analyses include signal-configuration and incremental-value models, together with a continuous value x engagement interaction.
+- **RQ3:** Initial purchase breadth (single-category versus multi-category purchasing).
+- **Exploratory analysis:** Private-brand purchasing (`pb_purchase_yn`).
 
-#### H2
+### Stage 3: Within-Subgroup Outcome Differentiation
 
-Among higher-value customers, customers with neither recorded signal and customers with at least one recorded signal are compared using:
+Retrospectively classify fourth-purchase outcomes among higher-value customers with neither recorded signal (N = 746).
 
-```text
-churn_yn ~ HVLE_yn
-churn_yn ~ HVLE_yn + log_order_unit_price
-```
+- **Models:** LR, DT, RF, LightGBM, and MLP.
+- **Evaluation:** AUROC, PR-AUC, Precision@20%, Lift@20%, and Brier score.
+- **Framework comparison:** Random-subset, global, information-matched, and subgroup-specific models.
+- **Interpretation:** SHAP-based analysis of behavioral feature importance.
 
-### Study 2A: HVLE Membership
+## Implementation
 
-Study 2A examines behavioral characteristics associated with HVLE membership among higher-value customers.
+- Classification: `Study_2/survival_prediction/prediction_exam.py`
+- Shared utilities: `Study_2/survival_prediction/stage3_modeling_utils.py`
+- SHAP analysis: `Study_2/survival_prediction/LR_model_shap.py`
 
-The analyses focus on:
-
-* single-category versus multi-category purchasing; and
-* exploratory associations between private-brand purchasing (`pb_purchase_yn`) and HVLE membership.
-
-### Study 2B: HVLE Non-Completion Risk Prediction
-
-Study 2B examines fourth-purchase non-completion risk heterogeneity within the HVLE subgroup.
-
-The prediction target is:
-
-```text
-noncompletion_yn = 1 - survive_yn
-```
-
-The following models are compared:
-
-```text
-Random Forest
-LightGBM
-Logistic Regression
-Decision Tree
-Multilayer Perceptron
-```
-
-The prediction script is `Study_2/survival_prediction/prediction_exam.py`, with shared feature-engineering utilities in `Study_2/survival_prediction/stage3_modeling_utils.py`.
-
-SHAP is implemented in `Study_2/survival_prediction/LR_model_shap.py` to interpret LR predictions within the HVLE subgroup.
+Existing code identifiers and directory names are retained for reproducibility.
 
 ## Project Structure
 
