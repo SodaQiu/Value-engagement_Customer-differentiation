@@ -465,6 +465,19 @@ def summarize_repeated_results(repeated: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def make_table13_results(summary_df: pd.DataFrame) -> pd.DataFrame:
+    """Return the compact final-results table used for Table 13."""
+    columns = [
+        "framework",
+        "roc_auc_mean",
+        "pr_auc_mean",
+        "precision_at_20_mean",
+        "lift_at_20_mean",
+        "brier_score_mean",
+    ]
+    return summary_df[columns].copy()
+
+
 def run_repeated_evaluation(
     eligible: pd.DataFrame,
     selected: pd.DataFrame,
@@ -524,8 +537,11 @@ def run_repeated_evaluation(
     repeated_df = pd.DataFrame(rows)
     summary_df = summarize_repeated_results(repeated_df)
     summary_df.to_csv(args.repeated_summary_output, index=False, float_format="%.10g")
+    table13_df = make_table13_results(summary_df)
+    table13_df.to_csv(args.table13_output, index=False, float_format="%.10g")
     print(f"[Repeated CV] Saved repeat metrics to {args.repeated_metrics_output}", flush=True)
     print(f"[Repeated CV] Saved summary to {args.repeated_summary_output}", flush=True)
+    print(f"[Repeated CV] Saved compact Table 13 results to {args.table13_output}", flush=True)
     return repeated_df, summary_df
 
 
@@ -604,6 +620,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--selected-output", type=Path)
     parser.add_argument("--repeated-metrics-output", type=Path)
     parser.add_argument("--repeated-summary-output", type=Path)
+    parser.add_argument("--table13-output", type=Path)
     return parser
 
 
@@ -626,6 +643,8 @@ def main() -> int:
         args.repeated_metrics_output = output_dir / f"{output_stem}_repeated_metrics.csv"
     if args.repeated_summary_output is None:
         args.repeated_summary_output = output_dir / f"{output_stem}_repeated_summary.csv"
+    if args.table13_output is None:
+        args.table13_output = output_dir / "table13_final_results.csv"
     run(args)
     return 0
 
