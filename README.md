@@ -1,4 +1,4 @@
-# When Transaction Value and Relationship Signals Diverge: Review Activity, Push Notification Consent, and Repeat Purchasing in Pet E-Commerce
+# When Transaction Value and Relationship Signals Diverge: Reviews, Push Consent, and Repeat Purchasing in Pet E-Commerce
 
 ## Description
 
