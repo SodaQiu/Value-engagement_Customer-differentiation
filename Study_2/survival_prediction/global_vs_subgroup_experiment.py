@@ -1,0 +1,116 @@
+"""Fixed-parameter LR comparison for Global and HVLE subgroup training."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import StratifiedKFold
+from threadpoolctl import threadpool_limits
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+STUDY2_DIR = SCRIPT_DIR.parent
+WORKSPACE_DIR = STUDY2_DIR.parent
+if str(STUDY2_DIR) not in sys.path:
+    sys.path.insert(0, str(STUDY2_DIR))
+
+from framework_baseline import (  # noqa: E402
+    FEATURE_COLS,
+    build_pipeline,
+    calculate_metrics,
+    hvle_mask,
+    load_eligible_data,
+)
+
+
+DATA_PATH = WORKSPACE_DIR / "output" / "pet_data_clean_all_variables.csv"
+OUTPUT_DIR = STUDY2_DIR / "output" / "global_vs_subgroup_survival_prediction_run_20261217"
+METRICS = ("roc_auc", "pr_auc", "precision_at_20", "lift_at_20", "brier_score")
+LR_PARAMETERS = {}
+
+
+def run() -> None:
+    data = load_eligible_data(DATA_PATH)
+    args = SimpleNamespace(hvle_min_frequency=10, threads=1, top_rate=0.20)
+    model_specs = {"global_lr": "global", "subgroup_lr": "hvle"}
+    repeat_rows: list[dict] = []
+    fold_rows: list[dict] = []
+
+    for repeat in range(1, 21):
+        splitter = StratifiedKFold(n_splits=5, shuffle=True, random_state=41 + repeat)
+        repeat_oof = {model: [] for model in model_specs}
+        for fold, (train_pos, test_pos) in enumerate(
+            splitter.split(np.arange(len(data)), data["noncompletion_yn"]), start=1
+        ):
+            fold_train = data.iloc[train_pos]
+            fold_test = data.iloc[test_pos]
+            threshold = float(fold_train["order_unit_price"].median())
+            hvle_train = fold_train.loc[hvle_mask(fold_train, threshold)]
+            hvle_test = fold_test.loc[hvle_mask(fold_test, threshold)]
+
+            for model, framework in model_specs.items():
+                if framework == "global":
+                    train, test = fold_train, hvle_test
+                else:
+                    train, test = hvle_train, hvle_test
+                pipeline = build_pipeline(
+                    train, FEATURE_COLS, LR_PARAMETERS, args,
+                    model_seed=41 + repeat, framework=framework,
+                )
+                with threadpool_limits(limits=1):
+                    pipeline.fit(train[FEATURE_COLS], train["noncompletion_yn"])
+                    probability = pipeline.predict_proba(test[FEATURE_COLS])[:, 1]
+                metrics = calculate_metrics(
+                    test["noncompletion_yn"], probability, test["user_id"], 0.20
+                )
+                fold_rows.append({
+                    "repeat": repeat,
+                    "fold": fold,
+                    "model": model,
+                    "training_samples": len(train),
+                    "evaluated_n": len(test),
+                    "features": len(FEATURE_COLS),
+                    **metrics,
+                })
+                repeat_oof[model].extend(
+                    zip(test["noncompletion_yn"], probability, test["user_id"])
+                )
+
+        for model, values in repeat_oof.items():
+            labels, probabilities, customer_ids = zip(*values)
+            repeat_rows.append({
+                "repeat": repeat,
+                "model": model,
+                "evaluated_n": len(values),
+                **calculate_metrics(labels, probabilities, customer_ids, 0.20),
+            })
+
+    fold_results = pd.DataFrame(fold_rows)
+    repeat_metrics = pd.DataFrame(repeat_rows)
+    summary_rows = []
+    for model, group in repeat_metrics.groupby("model", sort=False):
+        model_folds = fold_results.loc[fold_results["model"].eq(model)]
+        row = {
+            "model": model,
+            "repeats": len(group),
+            "features": len(FEATURE_COLS),
+            "training_samples_mean": model_folds["training_samples"].mean(),
+            "evaluated_n_mean": group["evaluated_n"].mean(),
+        }
+        for metric in METRICS:
+            row[f"{metric}_mean"] = group[metric].mean()
+            row[f"{metric}_sd"] = group[metric].std(ddof=1)
+        summary_rows.append(row)
+    summary = pd.DataFrame(summary_rows)
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    fold_results.to_csv(OUTPUT_DIR / "fold_results.csv", index=False, float_format="%.4f")
+    summary.to_csv(OUTPUT_DIR / "summary.csv", index=False, float_format="%.4f")
+
+
+if __name__ == "__main__":
+    run()
