@@ -1,5 +1,0 @@
-framework,roc_auc_mean,pr_auc_mean,precision_at_20_mean,lift_at_20_mean,brier_score_mean
-random_subset,0.6213,0.596,0.64,1.4424,0.244
-global,0.6964,0.6811,0.7467,1.6828,0.242
-information_matched,0.7598,0.7201,0.7733,1.7429,0.2175
-hvle,0.8008,0.7586,0.8067,1.815,0.1822
