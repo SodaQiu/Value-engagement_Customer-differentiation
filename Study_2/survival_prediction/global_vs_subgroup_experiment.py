@@ -43,7 +43,7 @@ from stage3_modeling_utils import (  # noqa: E402
 )
 
 DATA_PATH = WORKSPACE_DIR / "output" / "pet_data_clean_all_variables.csv"
-OUTPUT_DIR = STUDY2_DIR / "output" / "global_vs_subgroup_survival_prediction_run_20261217"
+OUTPUT_DIR = STUDY2_DIR / "output" / "global_vs_subgroup_experiment_results"
 METRICS = ("roc_auc", "pr_auc", "precision_at_20", "lift_at_20", "brier_score")
 SEGMENTATION_FEATURES = [
     "order_unit_price", "review_written_yn", "push_notification_consent_yn"
